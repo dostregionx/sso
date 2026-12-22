@@ -1,0 +1,89 @@
+# sso: DOST Northern Mindanao sign-in service (Authentik)
+# https://sso.region10.dost.gov.ph  (office network and VPN only, see nginx/)
+#
+# Based on Authentik's official compose file (lifecycle/container/compose.yml),
+# with these office changes:
+#   - version pinned in .env (AUTHENTIK_TAG); upgrade one release at a time
+#   - web port published on 127.0.0.1 only; host Nginx terminates HTTPS
+#   - no Docker socket mount (no outposts are used)
+#   - server and worker join the external "mailgw" network to send e-mail
+#   - database stays on the Compose network; dumped nightly by scripts/db-dump.sh
+
+name: sso
+
+services:
+  postgresql:
+    image: docker.io/library/postgres:16-alpine
+    container_name: sso_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DB:-authentik}
+      POSTGRES_PASSWORD: ${PG_PASS:?database password required}
+      POSTGRES_USER: ${PG_USER:-authentik}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 30s
+      retries: 5
+      start_period: 20s
+      timeout: 5s
+    volumes:
+      - database:/var/lib/postgresql/data
+
+  server:
+    image: ${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:${AUTHENTIK_TAG:?AUTHENTIK_TAG required}
+    container_name: sso_server
+    command: server
+    restart: unless-stopped
+    shm_size: 512mb
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      AUTHENTIK_POSTGRESQL__HOST: postgresql
+      AUTHENTIK_POSTGRESQL__NAME: ${PG_DB:-authentik}
+      AUTHENTIK_POSTGRESQL__USER: ${PG_USER:-authentik}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${PG_PASS}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?secret key required}
+    ports:
+      - "127.0.0.1:${SSO_HTTP_PORT:-8143}:9000"
+    volumes:
+      - ./data:/data
+      - ./custom-templates:/templates
+    networks:
+      - default
+      - mailgw
+
+  worker:
+    image: ${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:${AUTHENTIK_TAG:?AUTHENTIK_TAG required}
+    container_name: sso_worker
+    command: worker
+    restart: unless-stopped
+    shm_size: 512mb
+    user: root
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      AUTHENTIK_POSTGRESQL__HOST: postgresql
+      AUTHENTIK_POSTGRESQL__NAME: ${PG_DB:-authentik}
+      AUTHENTIK_POSTGRESQL__USER: ${PG_USER:-authentik}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${PG_PASS}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?secret key required}
+    volumes:
+      - ./data:/data
+      - ./certs:/certs
+      - ./custom-templates:/templates
+    networks:
+      - default
+      - mailgw
+
+volumes:
+  database:
+
+networks:
+  mailgw:
+    external: true
